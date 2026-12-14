@@ -2,6 +2,7 @@ package ly.anoma.hex.probe
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -14,7 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Run against the selected Hex keyboard, with "Delete words when held" off. */
+/** Run against the selected Hex keyboard in character or whole-word mode. */
 @RunWith(AndroidJUnit4::class)
 class BackspaceTest {
     private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
@@ -30,22 +31,61 @@ class BackspaceTest {
         assertStopped()
     }
 
+    @Test fun tapDeletesOneEmojiSequence() = withEditor {
+        val family = "👨‍👩‍👧‍👦"
+        prepare("one $family", 4 + family.length, 4 + family.length)
+        press { }
+        await("Delete split an emoji sequence") { length() == 4 }
+    }
+
+    @Test fun deleteSelectionThenOneCharacter() = withEditor {
+        prepare("one two three", 4, 7)
+        press { }
+        await("selection not deleted") { length() == 10 && selected() == 0 }
+        press { }
+        await("second tap after selection failed") { length() == 9 }
+    }
+
     @Test fun steadyHold() = checkHold(0f)
-    @Test fun driftLeftAfterRepeatStarts() = checkHold(-1.5f * slop)
+    @Test fun smallDriftAfterRepeatStarts() = checkHold(-0.5f * slop)
+    @Test fun justPastTouchSlopAfterRepeatStarts() = checkHold(-slop - 1f)
+    @Test fun driftLeftAfterRepeatStarts() = checkHold(-1.5f * slop, observeMs = 5500)
     @Test fun driftRightAfterRepeatStarts() = checkHold(1.5f * slop)
     @Test fun crossingSlideThresholdAfterRepeatStarts() = checkHold(-65f * density)
 
-    private fun checkHold(dx: Float) = withEditor {
-        val before = length()
+    private fun checkHold(dx: Float, observeMs: Long = 1400) = withEditor {
         press { move ->
-            await("repeat never started") { before - length() >= 3 }
-            if (dx != 0f) move(dx)
-            // Require continued progress in every interval, even after an initial burst.
-            repeat(4) { interval ->
-                val start = length()
-                SystemClock.sleep(350)
-                val removed = start - length()
-                check(removed >= 2) { "Held Delete stalled in interval $interval after moving ${dx / density} dp ($removed removed)" }
+            val start = SystemClock.uptimeMillis()
+            val initial = length()
+            await("repeat never started") { length() < initial }
+            // The fixture ends in "four ". A word repeat removes all five at once and
+            // the first gap can be as long as 1000 ms, well beyond a character interval.
+            val words = initial - length() >= "four ".length
+            val gap = if (words) 1350L else 350L
+            val mode = if (words) "word" else "character"
+            val samples = mutableListOf<String>()
+            fun sample() {
+                samples += "${SystemClock.uptimeMillis() - start}ms/-${initial - length()}"
+            }
+            fun progress(phase: String) {
+                val before = length()
+                await("$mode deletion stalled $phase at ${dx / density} dp", gap) { length() < before }
+                sample()
+            }
+            try {
+                sample()
+                repeat(2) { progress("before movement") }
+                if (dx != 0f) move(dx)
+                val movedAt = SystemClock.uptimeMillis()
+                // Check several repeats and keep observing for at least 1.4 seconds.
+                var advances = 0
+                do {
+                    progress("during hold")
+                    advances++
+                } while (advances < 3 || SystemClock.uptimeMillis() - movedAt < observeMs)
+            } finally {
+                val trace = "$mode ${dx / density}dp " + samples.joinToString(" ")
+                InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply { putString("hold", trace) })
             }
         }
         assertStopped()
@@ -54,9 +94,13 @@ class BackspaceTest {
     @Test fun earlySlideDeletesOneWordOnLift() = withEditor {
         val before = length()
         press { move ->
-            move(-65f * density)
+            for (step in 1..5) {
+                SystemClock.sleep(20)
+                move(-13f * density * step)
+            }
             SystemClock.sleep(650)
             assertEquals(before, length())
+            check(selected() == "four ".length) { "Expected one word selected, got ${selected()} characters" }
         }
         await("slide did not delete the selected word") { length() == before - "four ".length }
         assertStopped()
@@ -67,7 +111,8 @@ class BackspaceTest {
         press(cancel = true) {
             await("repeat never started") { before - length() >= 3 }
         }
-        assertStopped()
+        // A first whole-word repeat can be scheduled up to a second after the first deletion.
+        assertStopped(1100)
     }
 
     private fun withEditor(run: Editor.() -> Unit) {
@@ -79,7 +124,17 @@ class BackspaceTest {
         try {
             ActivityScenario.launch(EditorActivity::class.java).use { scenario ->
                 val editor = Editor(scenario)
-                await("Open $keyboard on the test field", 6000) { editor.focused() && deleteBounds() != null }
+                // Accessibility exposes the key while Android is still animating the IME.
+                var last: Rect? = null
+                var since = SystemClock.uptimeMillis()
+                await("Open $keyboard on the test field", 6000) {
+                    val bounds = if (editor.focused()) deleteBounds() else null
+                    if (bounds != last) {
+                        last = bounds
+                        since = SystemClock.uptimeMillis()
+                    }
+                    bounds != null && SystemClock.uptimeMillis() - since >= 350
+                }
                 editor.run()
             }
         } finally {
@@ -114,10 +169,24 @@ class BackspaceTest {
             return count
         }
 
-        fun assertStopped() {
+        fun prepare(text: String, start: Int, end: Int) {
+            scenario.onActivity {
+                it.editor.setText(text)
+                it.editor.setSelection(start, end)
+            }
+            automation.waitForIdle(100, 2000)
+        }
+
+        fun selected(): Int {
+            var count = 0
+            scenario.onActivity { count = kotlin.math.abs(it.editor.selectionEnd - it.editor.selectionStart) }
+            return count
+        }
+
+        fun assertStopped(quietMs: Long = 300) {
             SystemClock.sleep(100) // Let the last edit already in flight reach the field.
             val stopped = length()
-            SystemClock.sleep(300)
+            SystemClock.sleep(quietMs)
             assertEquals("Deletion continued after the gesture ended", stopped, length())
         }
 
