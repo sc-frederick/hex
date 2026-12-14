@@ -218,6 +218,44 @@ class KeyboardAuditFixesTest {
         }
     }
 
+    @Test fun repeatedDeleteProgressesThroughMixedTextWithDelayedSelectionUpdates() {
+        // Drive each repeat directly. The device test covers the timer and the finger that moves.
+        val characters = listOf("A", " ", "é", "e\u0301", "👍🏽", "🇵🇹", "👨‍👩‍👧‍👦", ".", "\n")
+        val prefix = characters.joinToString("").repeat(32)
+        val suffix = " keep this"
+        for (interval in listOf(1, 5, 32, Int.MAX_VALUE)) {
+            val h = Harness(prefix + suffix, prefix.length, prefix.length)
+            var reported = prefix.length
+            var cursor = reported
+            repeat(32 * characters.size) { tick ->
+                h.now += KeyboardMetrics.DELETE_REPEAT_EVERY
+                h.engine.delete()
+                cursor -= characters[characters.lastIndex - tick % characters.size].length
+                assertEquals("tick $tick, selection every $interval", cursor, h.editor.cursorStart)
+                if ((tick + 1) % interval == 0) {
+                    h.engine.updateSelection(reported, reported, cursor, cursor)
+                    reported = cursor
+                }
+            }
+            h.engine.delete()
+            assertEquals(suffix, h.editor.text.toString())
+        }
+    }
+
+    @Test fun heldWordDeleteStopsAtTheStartWithoutTouchingTextAfterTheCursor() {
+        val phrase = "one two, three! "
+        val prefix = phrase.repeat(100)
+        val h = Harness(prefix + "keep", prefix.length, prefix.length)
+        h.prefs.deleteWords = true
+        repeat(100) {
+            for (expected in listOf("three! ", "two, ", "one ")) {
+                assertEquals(expected.length, h.engine.deleteWord())
+            }
+        }
+        assertEquals(0, h.engine.deleteWord())
+        assertEquals("keep", h.editor.text.toString())
+    }
+
     @Test fun optimisticSelectionCollapseFixesDoubleDeleteAndAutocorrectBeforeHostEcho() {
         // 1. Select "world" in "Hello world", press Delete twice BEFORE onUpdateSelection arrives.
         val del = Harness("Hello world", selStart = 6, selEnd = 11)

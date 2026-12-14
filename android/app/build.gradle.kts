@@ -136,6 +136,13 @@ android {
     }
     buildTypes {
         debug { buildConfigField("boolean", "DIAGNOSTICS", "true") }
+        create("qa") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".qa"
+            versionNameSuffix = "-qa"
+            matchingFallbacks += "debug"
+            buildConfigField("String", "FEEDBACK_KEY", "\"\"")
+        }
         release {
             isDebuggable = false
             isJniDebuggable = false
@@ -155,6 +162,8 @@ android {
             buildConfigField("boolean", "DIAGNOSTICS", "true")
         }
     }
+    sourceSets["qa"].java.srcDir("src/play/java")
+    sourceSets["qa"].assets.srcDir("src/diagnostics/assets")
     sourceSets["debug"].java.srcDir("src/play/java")
     sourceSets["release"].java.srcDir("src/play/java")
     // Labs › Diagnostics' speed-test clip ships only where the page does.
@@ -218,7 +227,7 @@ tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareDictati
 // Every native library the APK ships, Hex's own and AndroidX's prebuilt ones, gets the check Hex's get when they are built
 // (src/main/cpp/check-imports.cmake): no call that starts, replaces or traces a process or loads a shared object, and
 // nothing exported but JNI entry points.
-tasks.matching { it.name.matches(Regex("merge(Debug|Release|Preview)NativeLibs")) }.configureEach {
+tasks.matching { it.name.matches(Regex("merge(Debug|Release|Preview|Qa)NativeLibs")) }.configureEach {
     val script = file("src/main/cpp/check-imports.cmake")
     val cmake = android.sdkDirectory.resolve("cmake/3.22.1/bin/cmake")
     val nm = android.ndkDirectory.resolve("toolchains/llvm/prebuilt").listFiles().orEmpty().map { it.resolve("bin/llvm-nm") }
